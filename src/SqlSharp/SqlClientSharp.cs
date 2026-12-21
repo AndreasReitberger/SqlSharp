@@ -7,7 +7,6 @@ using System;
 using System.Data;
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.Versioning;
 using System.Threading.Tasks;
 
 namespace AndreasReitberger.SQL
@@ -39,24 +38,14 @@ namespace AndreasReitberger.SQL
         public SqlClientSharp(string connectionString) : this()
         {
             ConnectionString = connectionString;
-            IsInitialized = true;
+            IsInitialized = !string.IsNullOrWhiteSpace(connectionString);
         }
         public SqlClientSharp(string connectionString, string username, string password) : this(connectionString)
         {
-            ConnectionString = connectionString;
             Credentials = new SqlCredential(username, SecureStringHelper.ConvertToSecureString(password));
 
             UserId = username;
             UserPassword = password;
-
-            IsInitialized = true;
-        }
-        #endregion
-
-        #region Dtor
-        ~SqlClientSharp()
-        {
-            Dispose();
         }
         #endregion
 
@@ -86,15 +75,13 @@ namespace AndreasReitberger.SQL
 
         public async Task<double> ExecuteCommandAsync(string queryString)
         {
-            Stopwatch timer = new();
-            timer.Start();
+            Stopwatch timer = Stopwatch.StartNew();
             using (Connection = new(ConnectionString))
             {
-                SqlCommand cmd = new(queryString, Connection);
-                await cmd.Connection.OpenAsync();
-                await cmd.ExecuteNonQueryAsync();
+                using SqlCommand cmd = new(queryString, Connection);
+                await cmd.Connection.OpenAsync().ConfigureAwait(false);
+                await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
             }
-            timer.Stop();
             TimeSpan timeTaken = timer.Elapsed;
             OnDatabaseQueryCompleted(new DatabaseQueryResultEventArgs()
             {
@@ -109,15 +96,13 @@ namespace AndreasReitberger.SQL
 
         public double ExecuteCommand(string queryString)
         {
-            Stopwatch timer = new();
-            timer.Start();
+            Stopwatch timer = Stopwatch.StartNew();
             using (Connection = new(ConnectionString))
             {
-                SqlCommand cmd = new(queryString, Connection);
+                using SqlCommand cmd = new(queryString, Connection);
                 cmd.Connection.Open();
                 cmd.ExecuteNonQuery();
             }
-            timer.Stop();
             TimeSpan timeTaken = timer.Elapsed;
             OnDatabaseQueryCompleted(new DatabaseQueryResultEventArgs()
             {
@@ -125,28 +110,22 @@ namespace AndreasReitberger.SQL
                 Duration = timeTaken
             });
 #if DEBUG
-            Console.WriteLine($"{nameof(ExecuteCommandAsync)} took {timeTaken} to run");
+            Console.WriteLine($"{nameof(ExecuteCommand)} took {timeTaken} to run");
 #endif
             return timeTaken.TotalMilliseconds;
         }
 
-        [SupportedOSPlatform("windows")]
         public long ExecuteScalarCommand(string queryString)
         {
-            Stopwatch timer = new();
-            timer.Start();
-            long id = -1;
+            Stopwatch timer = Stopwatch.StartNew();
+            long id;
             using (Connection = new(ConnectionString))
             {
-                SqlCommand cmd = new(queryString, Connection);
+                using SqlCommand cmd = new(queryString, Connection);
                 cmd.Connection.Open();
-                var res = cmd.ExecuteScalar();
-                if (res.GetType() != typeof(DBNull))
-                    id = Convert.ToInt32(res);
-                else
-                    id = -1;
+                object? result = cmd.ExecuteScalar();
+                id = result is null || result is DBNull ? -1 : Convert.ToInt64(result);
             }
-            timer.Stop();
             TimeSpan timeTaken = timer.Elapsed;
             OnDatabaseQueryCompleted(new DatabaseQueryResultEventArgs()
             {
@@ -154,29 +133,22 @@ namespace AndreasReitberger.SQL
                 Duration = timeTaken
             });
 #if DEBUG
-            Console.WriteLine($"{nameof(ExecuteScalarCommandAsync)} took {timeTaken} to run");
+            Console.WriteLine($"{nameof(ExecuteScalarCommand)} took {timeTaken} to run");
 #endif
             return id;
         }
 
         public async Task<long> ExecuteScalarCommandAsync(string queryString)
         {
-
-            Stopwatch timer = new();
-            timer.Start();
-
-            long id = -1;
+            Stopwatch timer = Stopwatch.StartNew();
+            long id;
             using (Connection = new(ConnectionString))
             {
-                SqlCommand cmd = new(queryString, Connection);
-                await cmd.Connection.OpenAsync();
-                object? res = await cmd.ExecuteScalarAsync();
-                if (res?.GetType() != typeof(DBNull))
-                    id = Convert.ToInt32(res);
-                else
-                    id = -1;
+                using SqlCommand cmd = new(queryString, Connection);
+                await cmd.Connection.OpenAsync().ConfigureAwait(false);
+                object? res = await cmd.ExecuteScalarAsync().ConfigureAwait(false);
+                id = res is null || res is DBNull ? -1 : Convert.ToInt64(res);
             }
-            timer.Stop();
             TimeSpan timeTaken = timer.Elapsed;
             OnDatabaseQueryCompleted(new DatabaseQueryResultEventArgs()
             {
@@ -199,23 +171,44 @@ namespace AndreasReitberger.SQL
         public async Task<DataTable> QueryCommandAsync(string tableName, string filter = "")
         {
             return string.IsNullOrEmpty(filter)
-                ? await QueryCommandAsync($"SELECT * FROM {tableName}")
-                : await QueryCommandAsync($"SELECT * FROM {tableName} WHERE {filter}");
+                ? await QueryCommandAsync($"SELECT * FROM {tableName}").ConfigureAwait(false)
+                : await QueryCommandAsync($"SELECT * FROM {tableName} WHERE {filter}").ConfigureAwait(false);
         }
 
         public DataTable QueryCommand(string queryString)
         {
-            Stopwatch timer = new();
-            timer.Start();
+            Stopwatch timer = Stopwatch.StartNew();
             DataTable result = new();
             using (Connection = new(ConnectionString))
             {
                 using SqlCommand cmd = new(queryString, Connection);
                 cmd.Connection.Open();
-                SqlDataAdapter dataAdapter = new() { SelectCommand = cmd };
+                using SqlDataAdapter dataAdapter = new() { SelectCommand = cmd };
                 dataAdapter.Fill(result);
-            }          
-            timer.Stop();
+            }
+            TimeSpan timeTaken = timer.Elapsed;
+            OnDatabaseQueryCompleted(new DatabaseQueryResultEventArgs()
+            {
+                SqlCommand = queryString,
+                Duration = timeTaken
+            });
+#if DEBUG
+            Console.WriteLine($"{nameof(QueryCommand)} took {timeTaken} to run");
+#endif
+            return result;
+        }
+
+        public async Task<DataTable> QueryCommandAsync(string queryString)
+        {
+            Stopwatch timer = Stopwatch.StartNew();
+            DataTable result;
+            using (Connection = new(ConnectionString))
+            {
+                using SqlCommand cmd = new(queryString, Connection);
+                await cmd.Connection.OpenAsync().ConfigureAwait(false);
+                using SqlDataReader reader = await cmd.ExecuteReaderAsync().ConfigureAwait(false);
+                result = await ReadDataTableAsync(reader).ConfigureAwait(false);
+            }
             TimeSpan timeTaken = timer.Elapsed;
             OnDatabaseQueryCompleted(new DatabaseQueryResultEventArgs()
             {
@@ -228,29 +221,30 @@ namespace AndreasReitberger.SQL
             return result;
         }
 
-        public async Task<DataTable> QueryCommandAsync(string queryString)
+        private static async Task<DataTable> ReadDataTableAsync(SqlDataReader reader)
         {
-            Stopwatch timer = new();
-            timer.Start();
-
             DataTable result = new();
-            using (Connection = new(ConnectionString))
+            for (int i = 0; i < reader.FieldCount; i++)
             {
-                using SqlCommand cmd = new(queryString, Connection);
-                await cmd.Connection.OpenAsync();
-                SqlDataAdapter dataAdapter = new() { SelectCommand = cmd };
-                dataAdapter.Fill(result);
+                string columnName = reader.GetName(i);
+                if (string.IsNullOrEmpty(columnName))
+                    columnName = $"Column{i + 1}";
+
+                string uniqueColumnName = columnName;
+                int suffix = 1;
+                while (result.Columns.Contains(uniqueColumnName))
+                    uniqueColumnName = $"{columnName}{suffix++}";
+
+                result.Columns.Add(uniqueColumnName, reader.GetFieldType(i));
             }
-            timer.Stop();
-            TimeSpan timeTaken = timer.Elapsed;
-            OnDatabaseQueryCompleted(new DatabaseQueryResultEventArgs()
+
+            while (await reader.ReadAsync().ConfigureAwait(false))
             {
-                SqlCommand = queryString,
-                Duration = timeTaken
-            });
-#if DEBUG
-            Console.WriteLine($"{nameof(QueryCommandAsync)} took {timeTaken} to run");
-#endif
+                object[] values = new object[reader.FieldCount];
+                reader.GetValues(values);
+                result.Rows.Add(values);
+            }
+
             return result;
         }
 
@@ -264,12 +258,8 @@ namespace AndreasReitberger.SQL
         {
             if (disposing)
             {
-                if (Connection != null)
-                {
-                    Connection.Close();
-                    Connection.Dispose();
-                    Connection = null;
-                }
+                Connection?.Dispose();
+                Connection = null;
             }
         }
         #endregion
